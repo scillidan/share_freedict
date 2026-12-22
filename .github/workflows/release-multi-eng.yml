@@ -132,6 +132,7 @@ jobs:
         IFS=',' read -r -a DICT_ARRAY <<< "$DICTIONARIES"
         [[ ${#DICT_ARRAY[@]} -eq 0 ]] && echo "No dictionaries to process" && exit 0
 
+        python scripts/check.py
         mkdir -p _convert
         processed_count=0
 
@@ -236,49 +237,12 @@ jobs:
           echo "Found TEI file: $tei_file"
           base_filename="freedict-${lang_pair}-${file_version}"
 
-          # tabfile
-          pyglossary "$tei_file" "_${base_filename}.txt" --read-format=FreeDict --write-format=Tabfile
-
-          # tabfile-formatted
-          python ../text_format.py "_${base_filename}.txt" "_${base_filename}-formatted.txt"
-
-          # stardict
-          pyglossary "_${base_filename}-formatted.txt" "${base_filename}-stardict" --read-format=Tabfile --write-format=Stardict --name="FreeDict-$lang_pair"
-
-          # tabfile-formatted-html2ansi
-          python ../html2ansi.py "_${base_filename}-formatted.txt" "_${base_filename}-formatted-html2ansi.txt"
-
-          # sdcv
-          pyglossary "_${base_filename}-formatted-html2ansi.txt" "${base_filename}-sdcv" --read-format=Tabfile --write-format=Stardict --name="FreeDict-$lang_pair"
-
-          # dictd
-          pyglossary "_${base_filename}-formatted-html2ansi.txt" "${base_filename}-dictd" --read-format=Tabfile --write-format=DictOrg --write-options="dictzip=true" --name="FreeDict-$lang_pair"
-
-          # yomichan
-          pyglossary "_${base_filename}-formatted.txt" "${base_filename}-yomichan.zip" --read-format=Tabfile --write-format=Yomichan --name="FreeDict-$lang_pair"
-
-          # aard2
-          pyglossary "_${base_filename}-formatted.txt" "${base_filename}-aard2.slob" --read-format=Tabfile --write-format=Aard2Slob --name="FreeDict-$lang_pair"
-
-          # ZIP stardict
-          for base in *.ifo; do
-              prefix="${base%.ifo}"
-              zip -j "${prefix}.zip" "$prefix".{ifo,dict,idx,syn} 2>/dev/null
-          done
-
-          # ZIP dictd
-          for base in *.index; do
-            prefix="${base%.index}"
-            zip -j "${prefix}.zip" "$prefix".{index,dict.dz} 2>/dev/null
-          done
-
-          rm -f *.{ifo,dict,idx,syn,index,dict.dz}
-
-          for file in "${base_filename}"* "_${base_filename}"*; do
-            if [[ -f "$file" ]]; then
-              mv "$file" "../_convert/" && echo "Moved: $file"
-            fi
-          done
+          python ../scripts/build.py "$tei_file" \
+            --version "$file_version" \
+            --name "FreeDict-$lang_pair" \
+            --prefix "$base_filename" \
+            --read-format FreeDict \
+            --out ../_convert
 
           processed_count=$((processed_count + 1))
           clear_temp
