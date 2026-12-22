@@ -23,11 +23,13 @@ def match_replace(text):
             return content
         formatted_prons = []
         for pron in prons:
+            if pron == '~':
+                continue
             if pron.startswith('[') and pron.endswith(']'):
                 formatted_prons.append(pron)
             else:
                 formatted_prons.append(f'/{pron}/')
-        return f'<small>{" ".join(formatted_prons)}</small>'
+        return f'<small>{" ".join(formatted_prons)}</small>' if formatted_prons else ''
     text = re.sub(r'(?:/<font\s+color\s*=\s*["\']gray["\']\s*>.*?</font>/\s*[,\s]*)+',
                  replace_prons, text, flags=re.IGNORECASE)
     # Replace <font class="grammar" color="green"> with <span style="color:green;">

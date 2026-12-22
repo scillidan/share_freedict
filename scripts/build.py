@@ -8,6 +8,8 @@ to dist/; Actions passes --out . to keep the existing release asset layout.
 from __future__ import annotations
 
 import argparse
+import html
+import re
 import shutil
 import subprocess
 import sys
@@ -63,6 +65,20 @@ def convert(
 def copy(source: Path, target: Path) -> None:
     if source != target:
         shutil.copyfile(source, target)
+
+
+def normalize_ifo(stem: Path, name: str) -> None:
+    path = Path(f"{stem}.ifo")
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^bookname=.*$", f"bookname={name}", text)
+    head, marker, description = text.rpartition("description=")
+    if marker:
+        description = re.sub(r"\x1b\[[0-9;]*m", "", description)
+        description = re.sub(r"<br\s*/?>", " ", description, flags=re.IGNORECASE)
+        description = re.sub(r"</?[a-zA-Z][^>]*>", "", description)
+        description = " ".join(html.unescape(description).split())
+        text = f"{head}{marker}{description}\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def zip_into(target: Path, stem: Path, extensions: tuple[str, ...]) -> None:
@@ -188,6 +204,7 @@ def main() -> None:
             )
             stem = tmp / f"{args.prefix}-{label}"
             convert(formatted, stem, "Tabfile", args.stardict_format, args.name)
+            normalize_ifo(stem, args.name)
             zip_into(
                 out / f"{stem.name}.zip",
                 stem,
@@ -196,6 +213,7 @@ def main() -> None:
         if "sdcv" in formats:
             stem = tmp / f"{args.prefix}-sdcv"
             convert(ansi, stem, "Tabfile", args.stardict_format, args.name)
+            normalize_ifo(stem, args.name)
             zip_into(
                 out / f"{stem.name}.zip",
                 stem,

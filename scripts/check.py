@@ -5,6 +5,7 @@ from pathlib import Path
 import importlib.util
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 for name in (".justfile", "requirements.txt"):
@@ -42,5 +43,33 @@ if build.is_file():
     assert r"\n" in result and "<" not in result and ">" not in result
     assert module.convert(r"literal C:\path\u02c8") == r"literal C:\path\u02c8"
     assert module.convert("&lt;literal&gt;") == "<literal>"
+
+    spec = importlib.util.spec_from_file_location(
+        "text_format", ROOT / "scripts" / "text_format.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    prons = module.match_replace(
+        '/<font color="gray">ˈapəl</font>/, /<font color="gray">~</font>/'
+    )
+    assert "/ˈapəl/" in prons and "/~/" not in prons
+
+    spec = importlib.util.spec_from_file_location("build", build)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stem = Path(tmpdir) / "sample"
+        Path(f"{stem}.ifo").write_text(
+            "bookname=FreeDict-eng-zho (en-zh)\n"
+            "description=Copyright upstream<br>"
+            'Licensed under the \033[4;34m<a href="https://example.com">CC BY-SA 4.0</a>\033[0m\n',
+            encoding="utf-8",
+        )
+        module.normalize_ifo(stem, "FreeDict-eng-zho")
+        ifo = Path(f"{stem}.ifo").read_text(encoding="utf-8")
+        assert "bookname=FreeDict-eng-zho\n" in ifo
+        assert "Copyright upstream Licensed under the CC BY-SA 4.0\n" in ifo
+        assert "<" not in ifo and "\033" not in ifo
+        assert b"\r" not in Path(f"{stem}.ifo").read_bytes()
 
 print(f"check: {len(sources)} Python entry points OK")
