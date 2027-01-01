@@ -1,6 +1,6 @@
 # share_freedict
 
-[![Release (eng-zho)](https://github.com/scillidan/share_freedict/actions/workflows/release-eng-zho.yml/badge.svg)](https://github.com/scillidan/share_freedict/actions/workflows/release-eng-zho.yml) [![Release (multi-eng)](https://github.com/scillidan/share_freedict/actions/workflows/release-multi-eng.yml/badge.svg)](https://github.com/scillidan/share_freedict/actions/workflows/release-multi-eng.yml)
+[![Release (eng-zho)](https://github.com/scillidan/share_freedict/actions/workflows/release-eng-zho.yml/badge.svg)](https://github.com/scillidan/share_freedict/actions/workflows/release-eng-zho.yml) [![Release (multi-eng)](https://github.com/scillidan/share_freedict/actions/workflows/release-multi-eng.yml/badge.svg)](https://github.com/scillidan/share_freedict/actions/workflows/release-multi-eng.yml) [![Check Pairs](https://github.com/scillidan/share_freedict/actions/workflows/check-pairs.yml/badge.svg)](https://github.com/scillidan/share_freedict/actions/workflows/check-pairs.yml)
 
 Data is from [FreeDict](https://freedict.org/).
 
