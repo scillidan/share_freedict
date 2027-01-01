@@ -10,16 +10,19 @@ from html import unescape
 
 
 def match_remove(text):
-    # Add <br> before <div> tags if not already preceded by <br>
-    text = re.sub(r"(?<!<br>)<div>", "<br><div>", text, flags=re.IGNORECASE)
-    # Add <br> after </div> tags
-    text = re.sub(r"(?<!<br>)</div>", "</div><br>", text, flags=re.IGNORECASE)
-    # Remove all <div> and </div> tags
-    text = re.sub(r"<div>|</div>", "", text, flags=re.IGNORECASE)
-    return text
+    # Drop all div wrappers (bare or class=...) and keep their text separated by <br>.
+    text = re.sub(r"</?div\b[^>]*>", "<br>", text, flags=re.IGNORECASE)
+    return re.sub(r"(?:<br>\s*)+", "<br>", text, flags=re.IGNORECASE)
 
 
 def match_replace(text):
+    # Usage/label badges already wrap text in [..]; drop the badge wrapper.
+    text = re.sub(
+        r'<span\b[^>]*\bclass\s*=\s*["\'](?:usage|label)["\'][^>]*>(.*?)</span>',
+        r"\1",
+        text,
+        flags=re.IGNORECASE,
+    )
     # Replace /<font color="gray"></font>/... with <small>...</small>
 
     def replace_prons(match):
@@ -76,8 +79,8 @@ def match_replace(text):
     )
     # Replace literal \n with <br>
     text = text.replace("\\n", "<br>")
-    # Replace repeated <br> with <br>
-    text = re.sub(r"(<br>\s*)+", "<br>", text)
+    # Normalize <br/> variants and replace repeated <br> with a single <br>
+    text = re.sub(r"(?:<br\s*/?>\s*)+", "<br>", text, flags=re.IGNORECASE)
     # Replace repeated ' ' with ' '
     text = re.sub(r" {2,}", " ", text)
     return text
@@ -93,6 +96,8 @@ def format(line):
     meaning = match_remove(meaning)
     meaning = match_replace(meaning)
     meaning = unescape(meaning)
+    # Escaped &lt;br/&gt; only becomes <br/> after unescape; normalize it here too.
+    meaning = re.sub(r"(?:<br\s*/?>\s*)+", "<br>", meaning, flags=re.IGNORECASE)
     meaning = meaning.strip()
     # Remove <br> if it appears at the start of the meaning
     meaning = re.sub(r"^<br>", "", meaning)

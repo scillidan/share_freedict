@@ -67,14 +67,32 @@ def main() -> None:
     )
     assert convert_line('<ol style="x"><li style="y">a<br>b</li></ol>') == r"a\nb"
 
-    # Valid HTML and ANSI structures (including FreeDict's literal <a:..> and div.trans).
-    valid_html = '# comment metadata\nhello\t<span style="color:green;">n</span><br><div class="trans">释义</div> <a:UK>\n'
+    # Div variants (trans/note/example) are flattened to <br> boundaries, <br/> to <br>.
+    assert match_remove('<div class="trans">释义</div>') == "<br>释义<br>"
+    assert (
+        format_line('word\t<div class="trans">释义</div><br/>下一行\n')
+        == "word\t释义<br>下一行"
+    )
+    assert format_line("word\tfoo&lt;br/&gt; bar\n") == "word\tfoo<br>bar"
+    assert (
+        match_replace(
+            '<span class="usage" style="color:white;background:green;">[cul]</span>'
+        )
+        == "[cul]"
+    )
+    assert (
+        match_replace('<span class="label" style="background:blue;">[adj]</span>')
+        == "[adj]"
+    )
+
+    # Valid HTML and ANSI structures (colon pseudo-labels like <a:UK> are literal text).
+    valid_html = '# comment metadata\nhello\t<span style="color:green;">n</span><br>释义 <a:UK> <q:verb>\n'
     valid_ansi = convert_line(valid_html)
     check_html(valid_html)
     check_ansi(valid_ansi)
     assert not compare_html(valid_html, valid_ansi), "round-trip comparison failed"
 
-    # HTML negatives.
+    # HTML negatives: tags outside replacement-table result set are reported for review.
     for bad, label in [
         ("", "empty file"),
         ("##name\tFreeDict\n", "metadata-only file"),
@@ -85,14 +103,19 @@ def main() -> None:
         ("word\tmeaning\r\n", "CR byte"),
         ("word\tbad\x1b[32mtext\n", "ESC in HTML"),
         ('word\t<font color="gray">x</font>\n', "leftover font tag"),
+        ('word\t<div class="trans">x</div>\n', "unhandled div class tag"),
+        ("word\t<small>unclosed\n", "unclosed small tag"),
+        ("word\t<ul><li>x</li></ul>\n", "unhandled ul list tag"),
     ]:
         expect_value_error(lambda b=bad: check_html(b), label)
 
-    # ANSI negatives.
+    # ANSI negatives: no HTML tags may reach sdcv/dictd.
     for bad, label in [
         ("word\t<small>/x/</small>\n", "unconverted small"),
         ('word\t<span style="color:green;">n\n', "unconverted green span"),
         ("word\tstill<br>tag\n", "unconverted br"),
+        ("word\tself<br/>closing\n", "unconverted self-closing br"),
+        ('word\t<div class="trans">x\n', "div tag leaked into ANSI"),
         ('word\t<li style="x">item</li>\n', "unconverted li"),
         ("word\tbad\x1b]0;title\x07\n", "non-SGR escape"),
     ]:

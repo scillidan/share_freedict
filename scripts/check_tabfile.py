@@ -5,8 +5,26 @@
 """Validate FreeDict HTML Tabfile structure and explicit LF bytes."""
 
 import argparse
+import re
 from pathlib import Path
 from typing import NamedTuple
+
+# Tag-like HTML (tag name without ':'; colon pseudo-labels like <a:UK> and <<US>> stay text).
+HTML_TAG = re.compile(r"(?<!<)</?[A-Za-z][A-Za-z0-9]*(?=[\s/>])[^<>]*>")
+VOID_TAGS = {"br"}
+ALLOWED_TAGS = frozenset(
+    {
+        "<br>",
+        "<small>",
+        "</small>",
+        '<span style="color:green;">',
+        "</span>",
+        '<ol style="padding-left: 0; margin: 0;list-style: none;">',
+        "</ol>",
+        '<li style="margin: 0; padding: 0;">',
+        "</li>",
+    }
+)
 
 
 class Issue(NamedTuple):
@@ -69,20 +87,44 @@ def format_issues(issues: list[Issue], path=None) -> str:
     )
 
 
+def unbalanced_tag(tag_names: list[tuple[str, bool]]) -> bool:
+    stack: list[str] = []
+    for name, closing in tag_names:
+        if name in VOID_TAGS:
+            continue
+        if not closing:
+            stack.append(name)
+        elif not stack or stack.pop() != name:
+            return True
+    return bool(stack)
+
+
 def find_issues(text: str) -> list[Issue]:
     issues = list(base_issues(text))
     for number, line in enumerate(split_raw_lines(text), 1):
-        for tag in ("<font", "</font>"):
-            pos = line.lower().find(tag)
-            if pos != -1:
+        if line.startswith("#"):
+            continue
+        reported = set()
+        stack_tags = []
+        for match in HTML_TAG.finditer(line):
+            tag = match.group(0)
+            name = re.match(r"</?([A-Za-z][A-Za-z0-9]*)", tag).group(1).lower()
+            stack_tags.append((name, tag.startswith("</")))
+            if tag not in ALLOWED_TAGS and tag not in reported:
+                reported.add(tag)
                 issues.append(
                     Issue(
                         number,
-                        "font-tag",
-                        f"unformatted {tag} near {line[max(0, pos - 10) : pos + 20]!r}",
+                        "html-tag",
+                        f"HTML tag {tag!r} not handled by replacement table near {line[max(0, match.start() - 15) : match.end() + 25]!r}",
                     )
                 )
-                break
+        if unbalanced_tag(stack_tags):
+            issues.append(
+                Issue(
+                    number, "unbalanced-tag", "unclosed or misnested HTML tag in line"
+                )
+            )
     return sorted(issues, key=lambda issue: issue.line)
 
 

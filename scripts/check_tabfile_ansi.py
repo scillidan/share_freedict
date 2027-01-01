@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from check_tabfile import (
+    HTML_TAG,
     Issue,
     base_issues,
     format_issues,
@@ -18,29 +19,25 @@ from check_tabfile import (
 from gen_tabfile_ansi import convert_line
 
 SGR = re.compile(r"\x1b\[[0-?]*[ -/]*m")
-CONVERTED_TAGS = (
-    "<small>",
-    "</small>",
-    '<span style="color:green;">',
-    "<br>",
-)
 
 
 def find_issues(text: str) -> list[Issue]:
     issues = list(base_issues(text, allow_ansi=True))
     for number, line in enumerate(split_raw_lines(text), 1):
-        for tag in CONVERTED_TAGS:
-            if tag in line:
+        if line.startswith("#"):
+            continue
+        reported = set()
+        for match in HTML_TAG.finditer(line):
+            tag = match.group(0)
+            if tag not in reported:
+                reported.add(tag)
                 issues.append(
                     Issue(
-                        number, "unconverted-tag", f"unconverted {tag} in ANSI Tabfile"
+                        number,
+                        "html-tag",
+                        f"HTML tag {tag!r} in ANSI Tabfile near {line[max(0, match.start() - 15) : match.end() + 20]!r}",
                     )
                 )
-                break
-        if re.search(r"</?(?:ol|li)(?:\s|>)", line):
-            issues.append(
-                Issue(number, "list-tag", "unstripped <ol>/<li> tag in ANSI Tabfile")
-            )
         stripped = SGR.sub("", line)
         pos = stripped.find("\x1b")
         if pos != -1:
