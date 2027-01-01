@@ -15,6 +15,10 @@ Data is from [FreeDict](https://freedict.org/).
 Build dependencies: `uv`, `just`, Bash, `curl`, `git`, `zip` and `unzip` (`sha256sum` is used to write `SHA256SUMS`). Python build tools come from `requirements.txt`. And macOS is untested; `sha256sum` is usually provided by coreutils.
 
 ```sh
+# Trust and install the mise-pinned check tools (hk, ruff, shfmt).
+mise trust
+mise install
+
 # Sync latest upstream eng-zho into download/ (cached by version and TEI edition) and build default formats.
 just gen
 
@@ -35,4 +39,10 @@ just gen --pair fra-eng
 
 # Run static checks (hk) and FreeDict conversion/metadata sample checks.
 just check
+
+# Re-check a generated HTML Tabfile (allowed tags, tag balance, structure) after edits to gen_tabfile.py.
+V=$(cat download/fra-eng.version); uv run --no-project scripts/gen_tabfile.py "download/freedict-fra-eng-$V.raw.txt" "data/freedict-fra-eng-$V.txt" && uv run --no-project scripts/check_tabfile.py "data/freedict-fra-eng-$V.txt"
+
+# Check an ANSI Tabfile has no HTML tags and matches line-by-line conversion from its HTML Tabfile.
+uv run --no-project scripts/gen_tabfile_ansi.py "data/freedict-fra-eng-$V.txt" "data/freedict-fra-eng-$V-ansi.txt" && uv run --no-project scripts/check_tabfile_ansi.py "data/freedict-fra-eng-$V-ansi.txt" "data/freedict-fra-eng-$V.txt"
 ```

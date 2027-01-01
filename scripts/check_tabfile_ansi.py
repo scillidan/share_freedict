@@ -89,13 +89,16 @@ def compare_html(html_text: str, ansi_text: str) -> list[Issue]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tabfile", type=Path)
-    parser.add_argument("html_tabfile", type=Path, nargs="?")
+    parser.add_argument(
+        "html_tabfile",
+        type=Path,
+        help="source HTML Tabfile; always compared line by line via convert_line",
+    )
     args = parser.parse_args()
     try:
         text = read_lf(args.tabfile)
         issues = find_issues(text)
-        if args.html_tabfile:
-            issues += compare_html(read_lf(args.html_tabfile), text)
+        issues += compare_html(read_lf(args.html_tabfile), text)
         issues.sort(key=lambda issue: issue.line)
     except (OSError, UnicodeError) as error:
         raise SystemExit(f"{error}") from error
