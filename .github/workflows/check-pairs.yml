@@ -1,4 +1,4 @@
-name: Check Tabfiles
+name: Check Pairs
 
 on:
   workflow_dispatch:
@@ -61,45 +61,63 @@ jobs:
     - name: Set up just
       uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4
 
-    - name: Audit HTML and ANSI Tabfiles
+    - name: Audit upstream download and Tabfiles
       id: audit
       env:
         PAIR: ${{ matrix.pair }}
       run: |
         mkdir -p audit-out
-        gen_rc=0 html_rc=1 ansi_rc=1
-        if just gen --pair "$PAIR" --data > audit-out/gen.log 2>&1; then
-          gen_rc=0
+        sync_rc=0 gen_rc=0 html_rc=0 ansi_rc=0
+        if bash scripts/sync.sh --pair "$PAIR" > audit-out/sync.log 2>&1; then
+          sync_rc=0
         else
-          gen_rc=$?
+          sync_rc=$?
         fi
 
-        version=$(cat "download/$PAIR.version" 2>/dev/null || true)
-        html="data/freedict-$PAIR-${version}.txt"
-        ansi="data/freedict-$PAIR-${version}-ansi.txt"
-        if [[ -n "$version" && -s "$html" ]]; then
-          if uv run --no-project scripts/check_tabfile.py "$html" > audit-out/html-check.log 2>&1; then
-            html_rc=0
+        if [[ $sync_rc -ne 0 ]]; then
+          printf 'Upstream sync failed (exit %s); Tabfile checks skipped.\n' "$sync_rc" > audit-out/html-check.log
+          printf 'Skipped: upstream download failed.\n' > audit-out/ansi-check.log
+          html_rc=1
+          ansi_rc=1
+        else
+          if just gen --pair "$PAIR" --data > audit-out/gen.log 2>&1; then
+            gen_rc=0
           else
-            html_rc=$?
+            gen_rc=$?
           fi
-          if uv run --no-project scripts/gen_tabfile_ansi.py "$html" "$ansi" > audit-out/ansi-check.log 2>&1; then
-            if uv run --no-project scripts/check_tabfile_ansi.py "$ansi" "$html" >> audit-out/ansi-check.log 2>&1; then
-              ansi_rc=0
+          version=$(cat "download/$PAIR.version" 2>/dev/null || true)
+          html="data/freedict-$PAIR-${version}.txt"
+          ansi="data/freedict-$PAIR-${version}-ansi.txt"
+          : > audit-out/html-check.log
+          if [[ -n "$version" && -s "$html" ]]; then
+            if uv run --no-project scripts/check_tabfile.py "$html" > audit-out/html-check.log 2>&1; then
+              html_rc=0
             else
-              ansi_rc=$?
+              html_rc=$?
             fi
+            if uv run --no-project scripts/gen_tabfile_ansi.py "$html" "$ansi" > audit-out/ansi-check.log 2>&1; then
+              if uv run --no-project scripts/check_tabfile_ansi.py "$ansi" "$html" >> audit-out/ansi-check.log 2>&1; then
+                ansi_rc=0
+              else
+                ansi_rc=$?
+              fi
+            else
+              ansi_rc=1
+            fi
+          else
+            printf 'HTML Tabfile not produced after download (gen exit %s).\n' "$gen_rc" | tee audit-out/html-check.log
+            printf 'Skipped: HTML Tabfile missing.\n' > audit-out/ansi-check.log
+            html_rc=1
+            ansi_rc=1
           fi
-        else
-          printf 'HTML Tabfile not produced (gen exit %s).\n' "$gen_rc" | tee audit-out/html-check.log
-          printf 'Skipped: HTML Tabfile missing.\n' > audit-out/ansi-check.log
         fi
 
-        PAIR="$PAIR" GEN_RC="$gen_rc" HTML_RC="$html_rc" ANSI_RC="$ansi_rc" python3 - <<'PY'
+        PAIR="$PAIR" SYNC_RC="$sync_rc" GEN_RC="$gen_rc" HTML_RC="$html_rc" ANSI_RC="$ansi_rc" python3 - <<'PY'
         import json, os, pathlib, re
 
         out = pathlib.Path("audit-out")
         pair = os.environ["PAIR"]
+        sync_rc = int(os.environ["SYNC_RC"])
         gen_rc, html_rc, ansi_rc = int(os.environ["GEN_RC"]), int(os.environ["HTML_RC"]), int(os.environ["ANSI_RC"])
         html_log = (out / "html-check.log").read_text(encoding="utf-8", errors="replace")
         ansi_log = (out / "ansi-check.log").read_text(encoding="utf-8", errors="replace")
@@ -109,16 +127,17 @@ jobs:
         html_issues = sum(1 for l in html_log.splitlines() if ": [" in l)
         ansi_issues = sum(1 for l in ansi_log.splitlines() if ": [" in l)
 
-        if html_rc == 0 and ansi_rc == 0 and gen_rc == 0:
+        if sync_rc != 0:
+            status = "download-failed"
+        elif html_rc == 0 and ansi_rc == 0 and gen_rc == 0:
             status = "ok"
-        elif "HTML Tabfile not produced" in html_log:
-            status = "build-failed"
         else:
-            status = "tag-issues"
+            status = "tabfile-issues"
 
         result = {
             "pair": pair,
             "status": status,
+            "sync_rc": sync_rc,
             "gen_rc": gen_rc,
             "html_rc": html_rc,
             "ansi_rc": ansi_rc,
@@ -135,39 +154,48 @@ jobs:
             shown = "<br>".join(f"`{t}`" for t in tags[:limit])
             return shown + (f"<br>… (+{len(tags) - limit} more)" if len(tags) > limit else "")
 
-        icon = {"ok": "✅ pass", "tag-issues": "❌ unhandled tags", "build-failed": "❌ build/download failed"}[status]
+        icon = {
+            "ok": "✅ pass",
+            "tabfile-issues": "❌ tabfile check issues",
+            "download-failed": "⚠️ upstream download failed",
+        }[status]
         md = [
             f"### `{pair}` — {icon}",
             "",
-            f"- `gen --data` exit: `{gen_rc}`; HTML check exit: `{html_rc}`; ANSI check exit: `{ansi_rc}`",
+            f"- `sync.sh` exit: `{sync_rc}`; `gen --data` exit: `{gen_rc}`; HTML check exit: `{html_rc}`; ANSI check exit: `{ansi_rc}`",
             f"- HTML issue lines: {html_issues}; ANSI issue lines: {ansi_issues}",
             "",
             "| HTML tags not in allowlist | HTML tags leaked into ANSI |",
             "| --- | --- |",
             f"| {cell(html_tags)} | {cell(ansi_tags)} |",
             "",
-            "<details><summary>Sample checker output (first 40 lines)</summary>",
+            "<details><summary>Details (sync errors / checker sample)</summary>",
             "",
             "```text",
-            "\n".join((html_log + "\n" + ansi_log).splitlines()[:40]),
-            "```",
-            "</details>",
-            "",
         ]
-        (out / "summary.md").write_text("\n".join(md), encoding="utf-8")
+        extra = ""
+        if status == "download-failed":
+            sync_log = (out / "sync.log").read_text(encoding="utf-8", errors="replace").splitlines()
+            extra = "\n".join(sync_log[-15:]) + "\n\n"
+        md += [extra + "\n".join((html_log + "\n" + ansi_log).splitlines()[:40]), "```", "</details>", ""]
+        text = "\n".join(md)
+        (out / "summary.md").write_text(text, encoding="utf-8")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-            f.write("\n".join(md) + "\n")
-        if status != "ok":
+            f.write(text + "\n")
+
+        if status == "tabfile-issues":
             top = ", ".join(html_tags[:5] or ansi_tags[:5]) or "see log"
-            print(f"::error::{pair}: {status} — {top}")
+            print(f"::error::{pair}: tabfile check failed — {top}")
             raise SystemExit(1)
+        if status == "download-failed":
+            print(f"::warning::{pair}: upstream source download failed (not a tabfile check failure)")
         PY
 
     - name: Upload audit report
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
       with:
-        name: tabfile-audit-${{ matrix.pair }}
+        name: pair-audit-${{ matrix.pair }}
         path: audit-out/
         retention-days: 7
         if-no-files-found: warn
@@ -180,13 +208,13 @@ jobs:
     - name: Download all audit reports
       uses: actions/download-artifact@v4
       with:
-        pattern: tabfile-audit-*
+        pattern: pair-audit-*
         path: audits
 
     - name: Write combined summary table
       run: |
         python3 - <<'PY'
-        import json, pathlib
+        import json, os, pathlib
 
         results = []
         for p in sorted(pathlib.Path("audits").glob("*/result.json")):
@@ -199,28 +227,33 @@ jobs:
             s = "<br>".join(f"`{t}`" for t in tags[:limit])
             return s + (f"<br>… (+{len(tags) - limit})" if len(tags) > limit else "")
 
+        labels = {"ok": "✅ pass", "tabfile-issues": "❌ tabfile check issues", "download-failed": "⚠️ upstream download failed"}
+        counts = {k: sum(r["status"] == k for r in results) for k in labels}
         lines = [
-            "## FreeDict Tabfile audit summary",
+            "## FreeDict pair check summary",
             "",
-            f"Audited {len(results)} pair(s): {sum(r['status'] == 'ok' for r in results)} passed, {sum(r['status'] != 'ok' for r in results)} need review.",
+            f"Checked {len(results)} pair(s): {counts['ok']} passed, {counts['tabfile-issues']} tabfile check issues, {counts['download-failed']} upstream download failed (not counted as failure).",
             "",
             "| Pair | Status | Unhandled HTML tags | Tags leaked into ANSI |",
             "| --- | --- | --- | --- |",
         ]
         for r in results:
-            st = {"ok": "✅ pass", "tag-issues": "❌ unhandled tags", "build-failed": "❌ build/download failed"}[r["status"]]
-            lines.append(f"| `{r['pair']}` | {st} | {cell(r['html_tags'])} | {cell(r['ansi_tags'])} |")
+            lines.append(f"| `{r['pair']}` | {labels[r['status']]} | {cell(r['html_tags'])} | {cell(r['ansi_tags'])} |")
         lines += [
             "",
-            "Click a matrix job above to see sample contexts, or download its `tabfile-audit-<pair>` artifact.",
+            "Click a matrix job above to see sample contexts or sync errors, or download its `pair-audit-<pair>` artifact.",
             "",
         ]
         text = "\n".join(lines)
         print(text)
-        with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text)
-        bad = [r["pair"] for r in results if r["status"] != "ok"]
+
+        bad = [r["pair"] for r in results if r["status"] == "tabfile-issues"]
+        dl = [r["pair"] for r in results if r["status"] == "download-failed"]
+        if dl:
+            print(f"::warning::Upstream download failed for {len(dl)} pair(s): {', '.join(dl[:20])}")
         if bad:
-            print(f"::error::Pairs needing review: {', '.join(bad)}")
+            print(f"::error::Tabfile check failed for: {', '.join(bad)}")
             raise SystemExit(1)
         PY
