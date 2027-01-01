@@ -1,4 +1,7 @@
 dist/
+download/
+data/*.txt
 .venv/
+.ruff_cache/
 __pycache__/
 *.pyc
