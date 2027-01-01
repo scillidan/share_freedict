@@ -6,13 +6,13 @@ Data is from [FreeDict](https://freedict.org/).
 
 ## Usage
 
+Only `eng-zho` is released automatically. Need other pairs? Fork this repo, enable Actions, and run `Release (multi-eng)` yourself.
+
 1. Download files from [Releases](https://github.com/scillidan/share_freedict/releases) (`eng-zho-YYYYMMDD`).
 2. Use them in GoldenDict (StarDict format), sdcv.
 3. See preview screenshot [here](asset/).
 
-Only `eng-zho` is released automatically. Need other pairs? Fork this repo, enable Actions, and run `Release (multi-eng)` yourself.
-
-### Local build
+## Local build
 
 Build dependencies: `uv`, `just`, Bash, `curl`, `git`, `zip` and `unzip` (`sha256sum` is used to write `SHA256SUMS`). Python build tools come from `requirements.txt`. And macOS is untested; `sha256sum` is usually provided by coreutils.
 
