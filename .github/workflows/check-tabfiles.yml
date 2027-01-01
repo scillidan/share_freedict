@@ -1,0 +1,226 @@
+name: Check Tabfiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      pairs:
+        description: 'Space- or comma-separated pairs to audit (e.g. eng-zho,fra-eng). Empty = all *-eng.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      pairs: ${{ steps.discover.outputs.pairs }}
+    steps:
+    - name: Resolve language pairs to audit
+      id: discover
+      env:
+        INPUT_PAIRS: ${{ inputs.pairs }}
+      run: |
+        if [[ -n "${INPUT_PAIRS// /}" ]]; then
+          raw=${INPUT_PAIRS//,/ }
+          for p in $raw; do
+            [[ "$p" =~ ^[a-z]{3}-[a-z]{3}$ ]] || { echo "::error::Invalid language pair: $p"; exit 1; }
+            printf '%s\n' "$p"
+          done | sort -u > pairs.txt
+        else
+          html=$(curl -fsSL -A "GitHub-Actions-CI" "https://download.freedict.org/dictionaries/")
+          printf '%s\n' "$html" | grep -oP 'href="[a-z]{3}-eng/"' | grep -oP '[a-z]{3}-eng' | grep -v '^eng-eng$' | sort -u > pairs.txt || true
+        fi
+        [[ -s pairs.txt ]] || { echo "::error::No language pairs resolved"; exit 1; }
+        json=$(python3 -c 'import json, sys; print(json.dumps([l.strip() for l in open("pairs.txt") if l.strip()]))')
+        echo "pairs=$json" >> "$GITHUB_OUTPUT"
+        echo "Resolved $(wc -l < pairs.txt) pair(s): $(paste -sd' ' pairs.txt)"
+
+  audit:
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ${{ fromJSON(needs.discover.outputs.pairs) }}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+      with:
+        persist-credentials: false
+
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y p7zip-full
+
+    - name: Set up uv
+      uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9  # v7
+
+    - name: Set up just
+      uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4
+
+    - name: Audit HTML and ANSI Tabfiles
+      id: audit
+      env:
+        PAIR: ${{ matrix.pair }}
+      run: |
+        mkdir -p audit-out
+        gen_rc=0 html_rc=1 ansi_rc=1
+        if just gen --pair "$PAIR" --data > audit-out/gen.log 2>&1; then
+          gen_rc=0
+        else
+          gen_rc=$?
+        fi
+
+        version=$(cat "download/$PAIR.version" 2>/dev/null || true)
+        html="data/freedict-$PAIR-${version}.txt"
+        ansi="data/freedict-$PAIR-${version}-ansi.txt"
+        if [[ -n "$version" && -s "$html" ]]; then
+          if uv run --no-project scripts/check_tabfile.py "$html" > audit-out/html-check.log 2>&1; then
+            html_rc=0
+          else
+            html_rc=$?
+          fi
+          if uv run --no-project scripts/gen_tabfile_ansi.py "$html" "$ansi" > audit-out/ansi-check.log 2>&1; then
+            if uv run --no-project scripts/check_tabfile_ansi.py "$ansi" "$html" >> audit-out/ansi-check.log 2>&1; then
+              ansi_rc=0
+            else
+              ansi_rc=$?
+            fi
+          fi
+        else
+          printf 'HTML Tabfile not produced (gen exit %s).\n' "$gen_rc" | tee audit-out/html-check.log
+          printf 'Skipped: HTML Tabfile missing.\n' > audit-out/ansi-check.log
+        fi
+
+        PAIR="$PAIR" GEN_RC="$gen_rc" HTML_RC="$html_rc" ANSI_RC="$ansi_rc" python3 - <<'PY'
+        import json, os, pathlib, re
+
+        out = pathlib.Path("audit-out")
+        pair = os.environ["PAIR"]
+        gen_rc, html_rc, ansi_rc = int(os.environ["GEN_RC"]), int(os.environ["HTML_RC"]), int(os.environ["ANSI_RC"])
+        html_log = (out / "html-check.log").read_text(encoding="utf-8", errors="replace")
+        ansi_log = (out / "ansi-check.log").read_text(encoding="utf-8", errors="replace")
+        tag_re = re.compile(r"HTML tag '([^']+)'")
+        html_tags = sorted(set(tag_re.findall(html_log)))
+        ansi_tags = sorted(set(tag_re.findall(ansi_log)))
+        html_issues = sum(1 for l in html_log.splitlines() if ": [" in l)
+        ansi_issues = sum(1 for l in ansi_log.splitlines() if ": [" in l)
+
+        if html_rc == 0 and ansi_rc == 0 and gen_rc == 0:
+            status = "ok"
+        elif "HTML Tabfile not produced" in html_log:
+            status = "build-failed"
+        else:
+            status = "tag-issues"
+
+        result = {
+            "pair": pair,
+            "status": status,
+            "gen_rc": gen_rc,
+            "html_rc": html_rc,
+            "ansi_rc": ansi_rc,
+            "html_issue_lines": html_issues,
+            "ansi_issue_lines": ansi_issues,
+            "html_tags": html_tags,
+            "ansi_tags": ansi_tags,
+        }
+        (out / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        def cell(tags, limit=8):
+            if not tags:
+                return "—"
+            shown = "<br>".join(f"`{t}`" for t in tags[:limit])
+            return shown + (f"<br>… (+{len(tags) - limit} more)" if len(tags) > limit else "")
+
+        icon = {"ok": "✅ pass", "tag-issues": "❌ unhandled tags", "build-failed": "❌ build/download failed"}[status]
+        md = [
+            f"### `{pair}` — {icon}",
+            "",
+            f"- `gen --data` exit: `{gen_rc}`; HTML check exit: `{html_rc}`; ANSI check exit: `{ansi_rc}`",
+            f"- HTML issue lines: {html_issues}; ANSI issue lines: {ansi_issues}",
+            "",
+            "| HTML tags not in allowlist | HTML tags leaked into ANSI |",
+            "| --- | --- |",
+            f"| {cell(html_tags)} | {cell(ansi_tags)} |",
+            "",
+            "<details><summary>Sample checker output (first 40 lines)</summary>",
+            "",
+            "```text",
+            "\n".join((html_log + "\n" + ansi_log).splitlines()[:40]),
+            "```",
+            "</details>",
+            "",
+        ]
+        (out / "summary.md").write_text("\n".join(md), encoding="utf-8")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write("\n".join(md) + "\n")
+        if status != "ok":
+            top = ", ".join(html_tags[:5] or ansi_tags[:5]) or "see log"
+            print(f"::error::{pair}: {status} — {top}")
+            raise SystemExit(1)
+        PY
+
+    - name: Upload audit report
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      with:
+        name: tabfile-audit-${{ matrix.pair }}
+        path: audit-out/
+        retention-days: 7
+        if-no-files-found: warn
+
+  summarize:
+    needs: audit
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+    - name: Download all audit reports
+      uses: actions/download-artifact@v4
+      with:
+        pattern: tabfile-audit-*
+        path: audits
+
+    - name: Write combined summary table
+      run: |
+        python3 - <<'PY'
+        import json, pathlib
+
+        results = []
+        for p in sorted(pathlib.Path("audits").glob("*/result.json")):
+            results.append(json.loads(p.read_text(encoding="utf-8")))
+        results.sort(key=lambda r: r["pair"])
+
+        def cell(tags, limit=5):
+            if not tags:
+                return "—"
+            s = "<br>".join(f"`{t}`" for t in tags[:limit])
+            return s + (f"<br>… (+{len(tags) - limit})" if len(tags) > limit else "")
+
+        lines = [
+            "## FreeDict Tabfile audit summary",
+            "",
+            f"Audited {len(results)} pair(s): {sum(r['status'] == 'ok' for r in results)} passed, {sum(r['status'] != 'ok' for r in results)} need review.",
+            "",
+            "| Pair | Status | Unhandled HTML tags | Tags leaked into ANSI |",
+            "| --- | --- | --- | --- |",
+        ]
+        for r in results:
+            st = {"ok": "✅ pass", "tag-issues": "❌ unhandled tags", "build-failed": "❌ build/download failed"}[r["status"]]
+            lines.append(f"| `{r['pair']}` | {st} | {cell(r['html_tags'])} | {cell(r['ansi_tags'])} |")
+        lines += [
+            "",
+            "Click a matrix job above to see sample contexts, or download its `tabfile-audit-<pair>` artifact.",
+            "",
+        ]
+        text = "\n".join(lines)
+        print(text)
+        with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(text)
+        bad = [r["pair"] for r in results if r["status"] != "ok"]
+        if bad:
+            print(f"::error::Pairs needing review: {', '.join(bad)}")
+            raise SystemExit(1)
+        PY
