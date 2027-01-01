@@ -1,32 +1,119 @@
 name: Release (multi-eng)
 
 on:
+  # Monthly dry-run only (keeps the workflow active and dependencies working; never publishes a Release).
   schedule:
     - cron: '0 0 1 * *'
   workflow_dispatch:
+    inputs:
+      pairs:
+        description: 'Pairs to build, separated by space or comma (e.g. eng-zho, fra-eng)'
+        required: true
+        default: 'eng-zho'
+        type: string
+      format_stardict:
+        description: 'Format: stardict (GoldenDict)'
+        required: false
+        default: true
+        type: boolean
+      format_sdcv:
+        description: 'Format: sdcv (console / ANSI)'
+        required: false
+        default: true
+        type: boolean
+      format_dictd:
+        description: 'Format: dictd'
+        required: false
+        default: false
+        type: boolean
+      format_yomichan:
+        description: 'Format: yomichan'
+        required: false
+        default: false
+        type: boolean
+      format_aard2:
+        description: 'Format: aard2 (slob)'
+        required: false
+        default: false
+        type: boolean
+      mode:
+        description: 'artifact: download from this run page; release: create GitHub Release'
+        required: false
+        default: 'artifact'
+        type: choice
+        options:
+          - artifact
+          - release
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  discover-dictionaries:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      dictionaries: ${{ steps.discover.outputs.dictionaries }}
+      pairs: ${{ steps.prepare.outputs.pairs }}
+      formats: ${{ steps.prepare.outputs.formats }}
+      artifact_prefix: ${{ steps.prepare.outputs.artifact_prefix }}
+      retention_days: ${{ steps.prepare.outputs.retention_days }}
     steps:
-    - name: Discover all *-eng dictionaries
-      id: discover
+    - name: Resolve pairs and formats
+      id: prepare
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        INPUT_PAIRS: ${{ inputs.pairs }}
+        FMT_STAR: ${{ inputs.format_stardict }}
+        FMT_SDCV: ${{ inputs.format_sdcv }}
+        FMT_DICTD: ${{ inputs.format_dictd }}
+        FMT_YOMI: ${{ inputs.format_yomichan }}
+        FMT_AARD2: ${{ inputs.format_aard2 }}
       run: |
-        html=$(curl -fsSL -A "GitHub-Actions-CI" "https://download.freedict.org/dictionaries/")
-        mapfile -t pairs < <(printf '%s\n' "$html" | grep -oP 'href="[a-z]{3}-eng/"' | grep -oP '[a-z]{3}-eng' | grep -v '^eng-eng$' | sort -u || true)
-        json=$(printf '%s\n' "${pairs[@]}" | python3 -c 'import json, sys; print(json.dumps([s for s in sys.stdin.read().splitlines() if s]))')
-        echo "dictionaries=$json" >> "$GITHUB_OUTPUT"
+        if [[ "$EVENT_NAME" == "schedule" ]]; then
+          pairs_txt="fra-eng"
+          fmts_txt="stardict sdcv"
+          prefix="dry-run-"
+          retention=7
+        else
+          raw=${INPUT_PAIRS//,/ }
+          : > selected-pairs.txt
+          for p in $raw; do
+            [[ "$p" =~ ^[a-z]{3}-[a-z]{3}$ ]] || { echo "::error::Invalid language pair: $p (expected xxx-yyy)"; exit 1; }
+            printf '%s\n' "$p" >> selected-pairs.txt
+          done
+          sort -u -o selected-pairs.txt selected-pairs.txt
+          [[ -s selected-pairs.txt ]] || { echo "::error::At least one language pair is required"; exit 1; }
+          pairs_txt=$(paste -sd' ' selected-pairs.txt)
 
-  process-all-dictionaries:
-    needs: discover-dictionaries
+          fmts=()
+          for entry in "stardict:$FMT_STAR" "sdcv:$FMT_SDCV" "dictd:$FMT_DICTD" "yomichan:$FMT_YOMI" "aard2:$FMT_AARD2"; do
+            name=${entry%%:*} val=${entry##*:}
+            if [[ "$val" == "true" ]]; then fmts+=("$name"); fi
+          done
+          [[ ${#fmts[@]} -gt 0 ]] || { echo "::error::Select at least one output format"; exit 1; }
+          fmts_txt="${fmts[*]}"
+
+          prefix="freedict-"
+          retention=30
+        fi
+
+        export PAIRS_TXT="$pairs_txt" FMTS_TXT="$fmts_txt"
+        python3 - <<'PY'
+        import json, os
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"pairs={json.dumps(os.environ['PAIRS_TXT'].split())}\n")
+            f.write(f"formats={json.dumps(os.environ['FMTS_TXT'].split())}\n")
+        PY
+        echo "artifact_prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "retention_days=$retention" >> "$GITHUB_OUTPUT"
+        echo "Pairs: $pairs_txt | Formats: $fmts_txt | Prefix: $prefix"
+
+  process:
+    needs: prepare
     runs-on: ubuntu-latest
-    outputs:
-      has_files: ${{ steps.check-output.outputs.has_files }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ${{ fromJSON(needs.prepare.outputs.pairs) }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
@@ -36,7 +123,7 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y p7zip-full zip shellcheck
+        sudo apt-get install -y p7zip-full zip
 
     - name: Set up uv
       uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9  # v7
@@ -53,51 +140,50 @@ jobs:
     - name: Run just check
       run: just check
 
-    - name: Process dictionaries sequentially
+    - name: Build selected pair and formats
       env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        DICTS_JSON: ${{ needs.discover-dictionaries.outputs.dictionaries }}
+        PAIR: ${{ matrix.pair }}
+        FORMATS_JSON: ${{ needs.prepare.outputs.formats }}
       run: |
-        mkdir -p dist
-        processed=0
-        while IFS= read -r pair; do
-          [[ -z "$pair" ]] && continue
-          before=$(find dist -maxdepth 1 -type f | sort)
-          if just gen --pair "$pair"; then
-            processed=$((processed + 1))
-          else
-            echo "::warning::Failed to build $pair; skipping"
-            comm -13 <(printf '%s\n' "$before") <(find dist -maxdepth 1 -type f | sort) | xargs -r rm -f
-          fi
-        done < <(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])))' "$DICTS_JSON")
-        echo "Successfully processed $processed dictionaries"
+        formats=$(python3 -c 'import json, sys; print(" ".join(json.loads(sys.argv[1])))' "$FORMATS_JSON")
+        fmt_args=()
+        for f in $formats; do
+          fmt_args+=(--format "$f")
+        done
+        just gen --pair "$PAIR" "${fmt_args[@]}"
 
-    - name: Check if files were generated
-      id: check-output
-      run: |
-        shopt -s nullglob
-        files=(dist/freedict-*.zip dist/freedict-*.slob)
-        if ((${#files[@]})); then
-          echo "has_files=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "has_files=false" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Upload processed files
-      if: steps.check-output.outputs.has_files == 'true'
+    - name: Upload pair artifacts
+      id: upload
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
       with:
-        name: freedict-multi-eng
+        name: ${{ needs.prepare.outputs.artifact_prefix }}${{ matrix.pair }}
         path: |
           dist/freedict-*.zip
           dist/freedict-*.slob
-        retention-days: 1
-        if-no-files-found: warn
+        retention-days: ${{ fromJSON(needs.prepare.outputs.retention_days) }}
+        if-no-files-found: error
+
+    - name: Write download summary
+      env:
+        PAIR: ${{ matrix.pair }}
+        ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        ARTIFACT_NAME: ${{ needs.prepare.outputs.artifact_prefix }}${{ matrix.pair }}
+      run: |
+        {
+          echo "### $PAIR"
+          echo "- [Download artifact \`$ARTIFACT_NAME\`]($ARTIFACT_URL)"
+          echo "- Files:"
+          for f in dist/freedict-*.zip dist/freedict-*.slob; do
+            [[ -e "$f" ]] && echo "  - \`$(basename "$f")\` ($(du -h "$f" | cut -f1))"
+          done
+        } >> "$GITHUB_STEP_SUMMARY"
 
   create-combined-release:
-    needs: [discover-dictionaries, process-all-dictionaries]
+    needs: [prepare, process]
     runs-on: ubuntu-latest
-    if: ${{ !failure() && !cancelled() && needs.process-all-dictionaries.outputs.has_files == 'true' }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode == 'release' }}
+    permissions:
+      contents: write
     steps:
     - name: Checkout repository
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
@@ -107,8 +193,9 @@ jobs:
     - name: Download processed dictionaries
       uses: actions/download-artifact@v4
       with:
-        name: freedict-multi-eng
+        pattern: freedict-*
         path: dist
+        merge-multiple: true
 
     - name: Create collection ZIP files and SHA256SUMS
       run: |
@@ -128,16 +215,13 @@ jobs:
         artifacts=(*.zip *.slob)
         sha256sum "${artifacts[@]}" > SHA256SUMS
 
-    - name: Get current UTC date for release tag
-      id: date
-      run: echo "tag=multi-eng-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-
     - name: Create GitHub Release
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        RELEASE_TAG: ${{ steps.date.outputs.tag }}
       run: |
-        gh release create "$RELEASE_TAG" \
+        release_tag="multi-eng-$(date -u +%Y%m%d-%H%M)"
+        echo "Creating release $release_tag"
+        gh release create "$release_tag" \
           dist/*.zip dist/*.slob dist/SHA256SUMS \
-          --title "$RELEASE_TAG" \
+          --title "$release_tag" \
           --generate-notes

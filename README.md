@@ -6,7 +6,7 @@ Data is from [FreeDict](https://freedict.org/).
 
 ## Usage
 
-1. Download files from [Releases](https://github.com/scillidan/share_freedict/releases) (`eng-zho-YYYYMMDD` or combined `multi-eng-YYYYMMDD`).
+1. Download files from [Releases](https://github.com/scillidan/share_freedict/releases) (`eng-zho-YYYYMMDD`). Other language pairs or format combinations: run [Release (multi-eng)](https://github.com/scillidan/share_freedict/actions/workflows/release-multi-eng.yml) manually (`mode=artifact` to download from the run page, `mode=release` to publish a Release).
 2. Use them in GoldenDict (StarDict format), sdcv.
 3. See preview screenshot [here](asset/).
 
