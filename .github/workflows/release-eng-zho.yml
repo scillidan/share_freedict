@@ -11,99 +11,53 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+
     steps:
     - name: Checkout repository
-      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
       with:
-        fetch-depth: 0
         persist-credentials: false
 
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y p7zip-full zip
+        sudo apt-get install -y p7zip-full zip shellcheck
 
-    - name: (FreeDict eng-zho) Check latest eng-zho source version
-      id: check_freedict_version
-      run: |
-        base_url="https://download.freedict.org/dictionaries/eng-zho/"
-        html=$(curl -s -L -A "GitHub-Actions-CI" "$base_url")
-        version=$(echo "$html" | grep -oP 'href="(\d{4}\.\d{2}\.\d{2}/)"' | grep -oP '\d{4}\.\d{2}\.\d{2}' | sort -V | tail -1)
+    - name: Set up uv
+      uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9  # v7
 
-        if [[ -z "$version" ]]; then
-          echo "No FreeDict version found."
-          exit 1
-        fi
-        echo "Latest FreeDict version found: $version"
-
-        yyyymmdd=$(echo "$version" | sed 's/\.//g')
-        echo "Using version: $yyyymmdd"
-
-        if git rev-parse "refs/tags/eng-zho-$yyyymmdd" >/dev/null 2>&1; then
-          echo "Tag eng-zho-$yyyymmdd already exists. Skipping."
-          echo "should_continue=false" >> $GITHUB_OUTPUT
-          exit 0
-        else
-          echo "Tag eng-zho-$yyyymmdd does not exist. Proceeding with release."
-          echo "TAG_NAME=eng-zho-$yyyymmdd" >> $GITHUB_OUTPUT
-          echo "RELEASE_NAME=eng-zho-$yyyymmdd" >> $GITHUB_OUTPUT
-          echo "FILE_VERSION=$yyyymmdd" >> $GITHUB_OUTPUT
-          echo "should_continue=true" >> $GITHUB_OUTPUT
-        fi
-
-        tar_url="${base_url}${version}/freedict-eng-zho-${version}.src.tar.xz"
-        if ! curl -LO "$tar_url" 2>/dev/null; then
-          tar_url="${base_url}freedict-eng-zho-${version}.src.tar.xz"
-          curl -LO "$tar_url" || exit 1
-        fi
-
-    - name: (FreeDict eng-zho) Extract and Rename FreeDict archive
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
-      env:
-        FILE_VERSION: ${{ steps.check_freedict_version.outputs.FILE_VERSION }}
-      run: |
-        original_version="${FILE_VERSION:0:4}.${FILE_VERSION:4:2}.${FILE_VERSION:6}"
-        7z x "freedict-eng-zho-${original_version}.src.tar.xz" -o.
-        7z x "freedict-eng-zho-${original_version}.src.tar" -o.
-        mv eng-zho "freedict-eng-zho-${FILE_VERSION}"
-
-    - name: Set up Python
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
-      uses: actions/setup-python@v6
+    - name: Set up mise
+      uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59  # v5.9.0
       with:
-        python-version: "3.12"
+        version: 2026.12.22
+        cache: false
 
-    - name: Install pyglossary
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
-      run: pip install pyglossary lxml beautifulsoup4 python-idzip tqdm pyicu
+    - name: Set up just
+      uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4
 
-    - name: Build dictionaries with the shared local/Action script
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
-      env:
-        FILE_VERSION: ${{ steps.check_freedict_version.outputs.FILE_VERSION }}
-      run: |
-        python scripts/check.py
-        python scripts/build.py "freedict-eng-zho-${FILE_VERSION}/eng-zho.tei" \
-          --version "$FILE_VERSION" \
-          --name FreeDict-eng-zho \
-          --prefix "freedict-eng-zho-${FILE_VERSION}" \
-          --read-format FreeDict \
-          --out .
+    - name: Static checks (hk)
+      run: hk check --all
 
-    - name: Generate SHA256 checksums
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
-      run: |
-        for file in *.{txt,zip,slob}; do
-          sha256sum "$file" > "$file.sha256"
-        done
+    - name: Check FreeDict conversion rules
+      run: uv run --no-project scripts/check_freedict.py
 
-    - name: Create GitHub Release
-      if: steps.check_freedict_version.outputs.should_continue == 'true'
+    - name: Generate data
+      id: data
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        TAG_NAME: ${{ steps.check_freedict_version.outputs.TAG_NAME }}
+      run: just gen --data
+
+    - name: Build dictionaries
+      if: steps.data.outputs.new_release == 'true'
+      run: just gen --dist
+
+    - name: Create GitHub Release
+      if: steps.data.outputs.new_release == 'true'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ steps.data.outputs.version }}
       run: |
-        gh release create "$TAG_NAME" \
-          *.txt *.zip *.slob \
-          --title "$TAG_NAME" \
+        gh release create "eng-zho-$VERSION" \
+          dist/*.zip dist/*.slob dist/SHA256SUMS \
+          --title "eng-zho-$VERSION" \
           --generate-notes
